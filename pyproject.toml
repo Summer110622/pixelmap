@@ -4,11 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pixelmap"
-version = "0.4.0"
+version = "0.5.0"
 description = "Uncompressed RGB page-addressable datasets for PyTorch"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24", "torch>=2.1"]
+
+[project.scripts]
+pixelmap = "pixelmap.cli:main"
 
 [project.optional-dependencies]
 cuda12 = ["cupy-cuda12x"]

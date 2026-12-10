@@ -15,11 +15,12 @@ CPU and PyTorch CUDA work without CuPy. The optional CuPy kernel performs logica
 ## Quick start
 
 ```python
-from pixelmap import PixelMap, write_pixelmap
+from pixelmap import PixelMap, write_pxmap, verify_pxmap
 import numpy as np
 
-write_pixelmap("corpus", ["Hello, PixelMap!", "日本語もバイト単位で保持します。"])
-pm = PixelMap("corpus", device="auto", resident_mib=512, cache_mib=64)
+write_pxmap("corpus.pxmap", ["Hello, PixelMap!", "日本語もバイト単位で保持します。"])
+verify_pxmap("corpus.pxmap")
+pm = PixelMap("corpus.pxmap", device="auto", resident_mib=512, cache_mib=64)
 plan = pm.prepare(np.random.default_rng(42).permutation(pm.n))
 print(plan.mode, pm.backend)
 for pixels, lengths in plan.batches(128):
@@ -28,7 +29,33 @@ for pixels, lengths in plan.batches(128):
     # model(x)
 ```
 
-Existing Colab experiments can be opened directly using their directory containing byte.bin and lengths.npy. No tokenizer, PNG conversion, BPE, or other compression is required. Original bytes can be recovered by concatenating each page's valid prefix in original order; do not decode split UTF-8 pages independently.
+**PXMAP v1.0** is the canonical single-file dataset format. See [the binary specification](docs/PXMAP-v1.md). The file contains a versioned 4096-byte header, contiguous RGB pages, and a little-endian uint16 valid-length table. All three sections have integrity checks. Fixed-size page addressing requires no variable-length offset table. NumPy can map the format directly; GPU placement is independent of storage.
+
+### Storage CLI
+
+```bash
+pixelmap pack corpus.pxmap input.txt
+pixelmap convert-legacy /content/pixel_bench_zb9_dmgc fineweb.pxmap
+pixelmap inspect fineweb.pxmap
+pixelmap verify fineweb.pxmap
+pixelmap unpack fineweb.pxmap recovered.txt
+python -m pixelmap.benchmark fineweb.pxmap --cache-mib 6
+```
+
+Streaming Hugging Face datasets:
+
+```python
+from datasets import load_dataset
+from pixelmap import write_pxmap
+
+ds = load_dataset("HuggingFaceFW/fineweb", name="sample-10BT",
+                  split="train", streaming=True)
+write_pxmap("fineweb.pxmap", (row["text"] for row in ds.take(10000)))
+```
+
+Text documents are UTF-8 encoded and separated by two newline bytes by default. Use separator=b"" for exact concatenation. File packing concatenates files verbatim. Document boundaries are not indexed. Large datasets can use independent .pxmap shards; v1 does not define a global shard manifest or modality metadata. The header's region size is a loader hint, not physical padding.
+
+Existing Colab experiments can still be opened directly using their directory containing byte.bin and lengths.npy. No tokenizer, PNG conversion, BPE, or other compression is required. Original bytes can be recovered by concatenating each page's valid prefix in original order; do not decode split UTF-8 pages independently.
 
 ## Architecture
 

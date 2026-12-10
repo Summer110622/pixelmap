@@ -14,8 +14,8 @@ from typing import Iterable, Iterator
 import numpy as np
 import torch
 
-PAGE_PIXELS = 1024
-PAGE_BYTES = PAGE_PIXELS * 3
+from .format import PAGE_PIXELS, PAGE_BYTES, open_pxmap, open_legacy
+
 MIB = 1 << 20
 
 
@@ -214,7 +214,7 @@ class PixelMap:
     """
     def __init__(self, root: str | Path, *, device: str = "auto",
                  resident_mib: float = 512, cache_mib: float = 64,
-                 reserve_mib: float = 512, region_pages: int = 256,
+                 reserve_mib: float = 512, region_pages: int | None = None,
                  window_pages: int = 1024, backend: str = "auto",
                  meta_mib: float = 64):
         self.root = Path(root)
@@ -232,30 +232,28 @@ class PixelMap:
                                        else torch.cuda.current_device())
         if min(resident_mib, cache_mib, reserve_mib, meta_mib) < 0:
             raise ValueError("memory budgets must be nonnegative")
-        if region_pages <= 0 or window_pages <= 0:
+        if (region_pages is not None and region_pages <= 0) or window_pages <= 0:
             raise ValueError("region_pages and window_pages must be positive")
         if backend not in ("auto", "torch", "cuda"):
             raise ValueError("backend must be auto, torch or cuda")
-        self.region_pages = int(region_pages)
         self.window_pages = int(window_pages)
         self.resident_budget = int(resident_mib * MIB)
         self.cache_budget = int(cache_mib * MIB)
         self.reserve = int(reserve_mib * MIB)
         self.meta_budget = int(meta_mib * MIB)
 
-        path = self.root / "byte.bin"
-        size = path.stat().st_size
-        if size == 0 or size % PAGE_BYTES:
-            raise ValueError("byte.bin must contain whole nonempty RGB pages")
-        self.n = size // PAGE_BYTES
+        if self.root.is_dir():
+            self.raw, self.lengths = open_legacy(self.root)
+            self.info = None
+            default_region = 256
+        else:
+            mapped = open_pxmap(self.root)
+            self.raw, self.lengths = mapped.pages, mapped.lengths
+            self.info = mapped.info
+            default_region = mapped.info.region_pages
+        self.region_pages = int(default_region if region_pages is None else region_pages)
+        self.n = len(self.raw)
         self.regions = (self.n + self.region_pages - 1) // self.region_pages
-        self.raw = np.memmap(path, mode="r", dtype=np.uint8,
-                             shape=(self.n, PAGE_BYTES))
-        lengths = np.load(self.root / "lengths.npy", allow_pickle=False)
-        if (lengths.shape != (self.n,) or lengths.dtype.kind not in "iu"
-                or lengths.min() < 0 or lengths.max() > PAGE_BYTES):
-            raise ValueError("invalid lengths.npy")
-        self.lengths = lengths.astype(np.int32, copy=False)
         self._resident = None
         self.native = None
         self.backend = "torch"
@@ -386,7 +384,7 @@ class PixelMap:
                 fetch = np.empty(0, dtype=np.int64)
                 hits += len(chunk)
             windows.append(_Window(chunk, fetch, physical, miss,
-                                   self.lengths[chunk], _contiguous(fetch)))
+                                   self.lengths[chunk].astype(np.int32, copy=False), _contiguous(fetch)))
 
         bank = table_gpu = None
         if needs_bank:
